@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ENG Gantt - Google Drive</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://accounts.google.com/gsi/client" onload="gisLoaded()"></script>
+    <script src="https://apis.google.com/js/api.js" onload="gapiLoaded()"></script>
+    
+    <style>
+        :root { --primary: #0f172a; --accent: #2563eb; --shift: #bae6fd; --shoot: #1e3a8a; --slot-width: 45px; }
+        body { font-family: 'Segoe UI', sans-serif; margin: 0; background: #f1f5f9; }
+        .header { background: var(--primary); color: white; padding: 20px; position: sticky; top: 0; z-index: 1000; }
+        .controls-grid { display: flex; gap: 15px; align-items: center; }
+        .btn { padding: 10px 20px; border-radius: 6px; border: none; cursor: pointer; font-weight: 600; color: white; }
+        .btn-drive { background: #0f9d58; }
+        .btn-clear { background: #ef4444; }
+        .search-box { padding: 8px; border-radius: 5px; border: 1px solid #475569; width: 200px; }
+        .day-selector { display: flex; gap: 5px; margin-top: 15px; }
+        .day-btn { padding: 8px 12px; background: #334155; border: none; color: #cbd5e1; border-radius: 4px; cursor: pointer; }
+        .day-btn.active { background: var(--accent); color: white; }
+        .gantt-wrapper { padding: 20px; }
+        .table-scroll { background: white; border-radius: 8px; overflow: auto; max-height: 75vh; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        table { border-collapse: collapse; table-layout: fixed; width: max-content; }
+        .name-col { position: sticky; left: 0; background: #f8fafc; z-index: 100; width: 220px; padding: 0 15px; border-right: 2px solid #cbd5e1; }
+        .jobs-col { position: sticky; left: 220px; background: #f8fafc; z-index: 99; width: 80px; text-align: center; border-right: 3px solid #cbd5e1; font-weight: bold; }
+        .time-slot { width: var(--slot-width); height: 80px; vertical-align: bottom; }
+        .time-label { transform: rotate(-45deg); display: block; font-size: 10px; font-weight: bold; color: #475569; }
+        .shift-active { background-color: var(--shift) !important; }
+        .shoot-active { background-color: var(--shoot) !important; color: white !important; }
+        .program-text { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); white-space: nowrap; font-size: 11px; font-weight: 600; text-shadow: 1px 1px 1px #000; color: #fff; }
+    </style>
+</head>
+<body>
+
+<div class="header">
+    <div class="controls-grid">
+        <button class="btn btn-drive" onclick="handleAuthClick()">📂 Open Google Sheet</button>
+        <button class="btn btn-clear" onclick="location.reload()">Clear All</button>
+        <input type="text" id="nameSearch" class="search-box" placeholder="Search Name..." onkeyup="renderGantt()">
+        <select id="designationFilter" onchange="renderGantt()" style="padding:8px; border-radius:5px; background:#334155; color:white; border:none;">
+            <option value="All">All Designations</option>
+        </select>
+    </div>
+    <div class="day-selector" id="daySelector">
+        <button class="day-btn" onclick="filterByDay('Sunday')">Sunday</button>
+        <button class="day-btn active" onclick="filterByDay('Monday')">Monday</button>
+        <button class="day-btn" onclick="filterByDay('Tuesday')">Tuesday</button>
+        <button class="day-btn" onclick="filterByDay('Wednesday')">Wednesday</button>
+        <button class="day-btn" onclick="filterByDay('Thursday')">Thursday</button>
+        <button class="day-btn" onclick="filterByDay('Friday')">Friday</button>
+        <button class="day-btn" onclick="filterByDay('Saturday')">Saturday</button>
+    </div>
+</div>
+
+<div class="gantt-wrapper">
+    <div class="table-scroll">
+        <table id="ganttTable">
+            <thead><tr id="timeHeader"></tr></thead>
+            <tbody id="ganttBody"></tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+    const CLIENT_ID = '771129592664-bodj3q8pjvpkr1diupjt0k49il45mffp.apps.googleusercontent.com';
+    const API_KEY = 'AIzaSyDafRwmHCmkzegMPvsrJAC-9fLAdq88SDk';
+    const SCOPES = 'https://www.googleapis.com/auth/drive.readonly';
+
+    let rawDutyData = [], rawShootData = [], currentDay = 'Monday', accessToken = null, tokenClient;
+
+    function gapiLoaded() { gapi.load('picker'); }
+    function gisLoaded() { tokenClient = google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPES, callback: '' }); }
+
+    function handleAuthClick() {
+        tokenClient.callback = async (resp) => { accessToken = resp.access_token; showPicker(); };
+        tokenClient.requestAccessToken({prompt: accessToken ? '' : 'consent'});
+    }
+
+    function showPicker() {
+        const picker = new google.picker.PickerBuilder()
+            .addView(new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS))
+            .setOAuthToken(accessToken).setDeveloperKey(API_KEY)
+            .setCallback(async (data) => {
+                if (data.action === google.picker.Action.PICKED) {
+                    const url = `https://www.googleapis.com/drive/v3/files/${data.docs[0].id}/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`;
+                    const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+                    const blob = await res.blob();
+                    const reader = new FileReader();
+                    reader.onload = (e) => {
+                        const wb = XLSX.read(new Uint8Array(e.target.result), {type: 'array', cellDates: true});
+                        rawDutyData = XLSX.utils.sheet_to_json(wb.Sheets["DutyRoaster"]) || [];
+                        rawShootData = XLSX.utils.sheet_to_json(wb.Sheets["ShootSchedule"]) || [];
+                        updateFilter(); renderGantt();
+                    };
+                    reader.readAsArrayBuffer(blob);
+                }
+            }).build();
+        picker.setVisible(true);
+    }
+
+    const timeSlots = Array.from({length: 96}, (_, i) => `${String((7 + Math.floor(i/4)) % 24).padStart(2, '0')}:${String((i%4)*15).padStart(2, '0')}`);
+
+    function updateFilter() {
+        const desigs = [...new Set(rawDutyData.map(s => s.Designation))].filter(Boolean);
+        const sel = document.getElementById('designationFilter');
+        sel.innerHTML = '<option value="All">All Designations</option>' + desigs.map(d => `<option value="${d}">${d}</option>`).join('');
+    }
+
+    function filterByDay(day) { 
+        currentDay = day; 
+        document.querySelectorAll('.day-btn').forEach(b => b.classList.toggle('active', b.innerText === day));
+        renderGantt(); 
+    }
+
+    function parseTime(t) {
+        if (!t) return -1;
+        if (t instanceof Date) return t.getHours() * 60 + t.getMinutes();
+        if (typeof t === 'number') return Math.round(t * 1440) % 1440;
+        if (typeof t === 'string' && t.includes(':')) return t.split(':').reduce((h, m) => h * 60 + +m);
+        return -1;
+    }
+
+    function renderGantt() {
+        const header = document.getElementById('timeHeader');
+        header.innerHTML = '<th class="name-col">Staff Details</th><th class="jobs-col">Jobs</th>' + timeSlots.map(t => `<th class="time-slot"><span class="time-label">${t}</span></th>`).join('');
+        
+        const fSearch = document.getElementById('nameSearch').value.toLowerCase();
+        const fDesig = document.getElementById('designationFilter').value;
+        const body = document.getElementById('ganttBody');
+        body.innerHTML = '';
+
+        rawDutyData.filter(s => (String(s['Weekly Off']) !== currentDay) && (fDesig === "All" || s.Designation === fDesig) && String(s.Name).toLowerCase().includes(fSearch))
+        .forEach(staff => {
+            const row = document.createElement('tr');
+            const myShoots = rawShootData.filter(sh => String(sh['Day']).toLowerCase() === currentDay.toLowerCase() && Object.values(sh).some(v => String(v).toLowerCase() === String(staff.Name).toLowerCase()));
+            row.innerHTML = `<td class="name-col"><b>${staff.Name}</b><br><small>${staff.Designation || ''}</small></td><td class="jobs-col">${myShoots.length}</td>`;
+            
+            const sStart = parseTime(staff['Start Time']), sEnd = parseTime(staff['End Time']);
+
+            timeSlots.forEach(slot => {
+                const m = parseTime(slot);
+                let cls = (sStart < sEnd ? (m >= sStart && m < sEnd) : (m >= sStart || m < sEnd)) ? "shift-active" : "";
+                let content = "";
+
+                myShoots.forEach(sh => {
+                    const shS = parseTime(sh['Shoot Start Time']), shE = parseTime(sh['Shoot End Time']);
+                    if (shS < shE ? (m >= shS && m < shE) : (m >= shS || m < shE)) {
+                        cls = "shoot-active";
+                        if (m === shS) content = `<div class="program-text">${sh['Program Name'] || 'Shoot'}</div>`;
+                    }
+                });
+                row.innerHTML += `<td class="${cls}">${content}</td>`;
+            });
+            body.appendChild(row);
+        });
+    }
+    renderGantt();
+</script>
+</body>
+</html>
